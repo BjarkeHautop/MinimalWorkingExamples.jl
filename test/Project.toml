@@ -22,3 +22,9 @@ julia = "1.10"
 
 [sources]
 MinimalWorkingExamples = {path = ".."}
+
+# Keep test runs from touching the clipboard or opening previews (Preferences.jl reads
+# these while this project is active, and `Pkg.test` copies them into its sandbox).
+[preferences.MinimalWorkingExamples]
+copy_to_clipboard = false
+preview = false

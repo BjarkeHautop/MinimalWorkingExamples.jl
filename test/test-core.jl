@@ -592,6 +592,27 @@ end
     @test !contains(result.md, "#> 6")
 end
 
+@testitem "copy_to_clipboard=false prints the Markdown instead" tags=[:unit, :fast] begin
+    using Logging
+
+    out = mktemp() do path, io
+        # No "copied to clipboard" (or "could not copy") message.
+        @test_logs min_level = Logging.Info redirect_stdout(io) do
+            MinimalWorkingExamples._run_mwe(
+                "1 + 1";
+                temp = false,
+                newprocess = false,
+                advertise = false,
+                preview = false,
+                copy_to_clipboard = false,
+            )
+        end
+        close(io)
+        read(path, String)
+    end
+    @test contains(out, "#> 2")
+end
+
 # ── methods defined by the code ───────────────────────────────────────────────
 
 @testitem "show method defined by the code is used" tags=[:unit, :fast] begin
@@ -1219,10 +1240,14 @@ end
 @testitem "@mwe: manifest_path reproduces exact environment" tags=[:integration, :slow] begin
     using Pkg
     ref_dir = mktempdir()
+    old_project = Base.active_project()
     try
         Pkg.activate(ref_dir; io = devnull)
         Pkg.add(PackageSpec(name = "Example", version = "0.5.3"); io = devnull)
         manifest_file = joinpath(ref_dir, "Manifest.toml")
+        # Switch back before running, so the test project's preferences (no clipboard or
+        # preview) apply.
+        Pkg.activate(old_project; io = devnull)
         result = @mwe begin
             using Example
             Example.hello("World")
@@ -1231,7 +1256,7 @@ end
         @test contains(result.md, "Hello, World")
         @test contains(result.md, "0.5.3")   # exact version from the manifest
     finally
-        Pkg.activate(; io = devnull)   # restore default env
+        Pkg.activate(old_project; io = devnull)
         rm(ref_dir; recursive = true)
     end
 end
@@ -1411,12 +1436,12 @@ end
     @test _resolve_preview_target(:browser) == :browser
     @test_throws ArgumentError _resolve_preview_target(:bogus)
 
-    @test _resolve_preview_target(nothing) == false  # non-interactive default
-
     @test !isdefined(Main, :VSCodeServer)
     old = Base.is_interactive
-    Base.is_interactive = true
     try
+        Base.is_interactive = false
+        @test _resolve_preview_target(nothing) == false
+        Base.is_interactive = true
         @test _resolve_preview_target(nothing) == :browser
     finally
         Base.is_interactive = old
@@ -1440,40 +1465,68 @@ end
 @testitem "set_defaults! overrides defaults and clears back" tags=[:unit, :fast] begin
     using Pkg
 
-    mktempdir() do dir
-        Pkg.activate(dir; io = devnull)
+    # Preferences are written to a throwaway project. Restore the test project afterwards,
+    # since its preferences keep the remaining tests from touching the clipboard or
+    # opening previews.
+    old_project = Base.active_project()
+    try
+        mktempdir() do dir
+            Pkg.activate(dir; io = devnull)
 
-        set_defaults!(venue = :slack, temp = false)
-        @test MinimalWorkingExamples._defaults().venue == :slack
-        @test MinimalWorkingExamples._defaults().temp == false
+            set_defaults!(venue = :slack, temp = false)
+            @test MinimalWorkingExamples._defaults().venue == :slack
+            @test MinimalWorkingExamples._defaults().temp == false
 
-        r = MinimalWorkingExamples._run_mwe("1 + 1"; newprocess = false, advertise = false)
-        @test !contains(r.md, "```julia")
+            r = MinimalWorkingExamples._run_mwe(
+                "1 + 1";
+                newprocess = false,
+                advertise = false,
+                preview = false,
+                copy_to_clipboard = false,
+            )
+            @test !contains(r.md, "```julia")
 
-        r2 = mwe("1 + 1"; venue = :gh, newprocess = false, temp = false, advertise = false)
-        @test contains(r2.md, "```julia")
+            r2 = mwe(
+                "1 + 1";
+                venue = :gh,
+                newprocess = false,
+                temp = false,
+                advertise = false,
+                preview = false,
+                copy_to_clipboard = false,
+            )
+            @test contains(r2.md, "```julia")
 
-        set_defaults!(venue = nothing, temp = nothing)
-        @test MinimalWorkingExamples._defaults().venue == :gh
-        @test MinimalWorkingExamples._defaults().temp == true
+            set_defaults!(venue = nothing, temp = nothing)
+            @test MinimalWorkingExamples._defaults().venue == :gh
+            @test MinimalWorkingExamples._defaults().temp == true
+        end
+    finally
+        Pkg.activate(old_project; io = devnull)
     end
 end
 
 @testitem "set_defaults! validates and persists preview" tags=[:unit, :fast] begin
     using Pkg
 
-    mktempdir() do dir
-        Pkg.activate(dir; io = devnull)
+    # See "set_defaults! overrides defaults and clears back" for why the project is restored.
+    old_project = Base.active_project()
+    try
+        mktempdir() do dir
+            Pkg.activate(dir; io = devnull)
 
-        @test_throws ArgumentError set_defaults!(preview = :bogus)
+            @test_throws ArgumentError set_defaults!(preview = :bogus)
 
-        set_defaults!(preview = :editor)
-        @test MinimalWorkingExamples._defaults().preview == :editor
+            set_defaults!(preview = :editor)
+            @test MinimalWorkingExamples._defaults().preview == :editor
 
-        set_defaults!(preview = false)
-        @test MinimalWorkingExamples._defaults().preview == false
+            set_defaults!(preview = false)
+            @test MinimalWorkingExamples._defaults().preview == false
 
-        set_defaults!(preview = nothing)
-        @test MinimalWorkingExamples._defaults().preview === nothing
+            set_defaults!(preview = nothing)
+            @test MinimalWorkingExamples._defaults().preview === nothing
+        end
+    finally
+        Pkg.activate(old_project; io = devnull)
     end
 end

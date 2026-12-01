@@ -32,6 +32,11 @@ Tests are `@testitem`s tagged `:unit`/`:fast` or slower integration tags; `test/
 the main run pipeline, `test/test-plots.jl` covers plot capture, `test/test-preview.jl` covers the
 HTML preview renderer.
 
+`test/Project.toml` sets the `copy_to_clipboard` and `preview` defaults to `false` via
+`[preferences.MinimalWorkingExamples]`, so tests don't touch the clipboard or open previews. These
+only apply while the test project is active: a test that activates another project must restore
+it afterwards (and pass `copy_to_clipboard = false, preview = false` to MWE calls made meanwhile).
+
 ## Conventions
 
 - Match the existing code style in `src/`.

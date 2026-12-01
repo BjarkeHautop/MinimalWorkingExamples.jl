@@ -21,6 +21,7 @@ const _DEFAULTS = (
     plot_dir = "MWEPlots",
     preview = nothing,
     continue_on_error = false,
+    copy_to_clipboard = true,
 )
 
 function _default(key::Symbol)
@@ -59,7 +60,8 @@ Persistently override the default keyword arguments of [`mwe`](@ref) and
 [`@mwe`](@ref) using [Preferences.jl](https://github.com/JuliaPackaging/Preferences.jl).
 
 Any of `venue`, `temp`, `newprocess`, `manifest`, `advertise`, `verbose`,
-`versioninfo`, `julia_args`, `plot_dir`, `preview`, and `continue_on_error` may be set.
+`versioninfo`, `julia_args`, `plot_dir`, `preview`, `continue_on_error`, and
+`copy_to_clipboard` may be set.
 Passing `nothing` for a key clears it, reverting to the built-in default.
 
 # Examples
@@ -181,7 +183,8 @@ end
     mwe([code]; venue=:gh, temp=true, newprocess=true, manifest=false,
         advertise=nothing, versioninfo=nothing, preview=nothing,
         packagespecs=PackageSpec[], manifest_path=nothing, verbose=false,
-        julia_args="", plot_dir="MWEPlots", continue_on_error=false)
+        julia_args="", plot_dir="MWEPlots", continue_on_error=false,
+        copy_to_clipboard=true)
 
 Generate a Minimal Working Example (MWE) formatted as Markdown, then copy it to the clipboard.
 
@@ -225,6 +228,9 @@ preserved as written.
   If `true`, the error is shown as `#> ERROR: ...` and the remaining expressions still run,
   which is useful for contrasting failing and working variants in one MWE. The collapsible
   stacktrace (`:gh` only) is that of the first error. A syntax error always stops execution.
+- `copy_to_clipboard=true`: copy the generated Markdown to the clipboard. If `false` (or if
+  copying fails), the Markdown is printed instead. Either way, it is also returned as an
+  [`MWEResult`](@ref).
 
 !!! tip
     The defaults above (except `packagespecs` and `manifest_path`) can be changed
@@ -276,6 +282,7 @@ function mwe(
     plot_dir::AbstractString = _default(:plot_dir),
     preview::Union{Bool,Symbol,Nothing} = _default(:preview),
     continue_on_error::Bool = _default(:continue_on_error),
+    copy_to_clipboard::Bool = _default(:copy_to_clipboard),
 )
     _run_mwe(
         code;
@@ -292,6 +299,7 @@ function mwe(
         plot_dir,
         preview,
         continue_on_error,
+        copy_to_clipboard,
     )
 end
 
@@ -359,6 +367,7 @@ function mwe_rescue(
     plot_dir::AbstractString = _default(:plot_dir),
     preview::Union{Bool,Symbol,Nothing} = _default(:preview),
     continue_on_error::Bool = _default(:continue_on_error),
+    copy_to_clipboard::Bool = _default(:copy_to_clipboard),
 )
     _run_mwe(
         _rescue_transcript(transcript);
@@ -375,6 +384,7 @@ function mwe_rescue(
         plot_dir,
         preview,
         continue_on_error,
+        copy_to_clipboard,
     )
 end
 
@@ -387,7 +397,8 @@ what's left, unexecuted.
 
 If `text` is omitted, it is read from the clipboard — e.g. paste in the code
 block copied from a GitHub issue. The inverted code is copied back to the
-clipboard when possible.
+clipboard when possible, unless disabled with
+`set_defaults!(copy_to_clipboard=false)`.
 
 # Examples
 
@@ -403,15 +414,11 @@ function mwe_invert(text::AbstractString = clipboard())
     lines = split(replace(text, "\r\n" => "\n"), '\n')
     code = join((line for line in lines if !startswith(line, "#>")), "\n")
 
-    clipboard_ok = try
-        clipboard(code)
-        true
-    catch
-        false
-    end
+    copy_to_clipboard = _default(:copy_to_clipboard)
+    clipboard_ok = copy_to_clipboard && _try_clipboard(code)
     if clipboard_ok
         @info "Inverted code copied to clipboard!"
-    else
+    elseif copy_to_clipboard
         @info "Could not copy to clipboard — printing below."
     end
     (clipboard_ok && isinteractive()) || println(code)
@@ -426,6 +433,17 @@ access the Markdown string via `.md`.
 """
 struct MWEResult
     md::String
+end
+
+# Copy `str` to the clipboard, returning whether that worked (e.g. it fails on a headless
+# machine without a clipboard tool).
+function _try_clipboard(str::AbstractString)
+    try
+        clipboard(str)
+        return true
+    catch
+        return false
+    end
 end
 
 Base.show(::IO, ::MIME"text/plain", ::MWEResult) = nothing
@@ -1374,6 +1392,7 @@ function _run_mwe(
     plot_dir::AbstractString = _default(:plot_dir),
     preview::Union{Bool,Symbol,Nothing} = _default(:preview),
     continue_on_error::Bool = _default(:continue_on_error),
+    copy_to_clipboard::Bool = _default(:copy_to_clipboard),
 )
     venue in (:gh, :discord, :slack) ||
         error("venue must be :gh, :discord or :slack, got $(repr(venue))")
@@ -1447,15 +1466,10 @@ function _run_mwe(
               "your post to replace the placeholder(s)."
     end
 
-    clipboard_ok = try
-        clipboard(md)
-        true
-    catch
-        false
-    end
+    clipboard_ok = copy_to_clipboard && _try_clipboard(md)
     if clipboard_ok
         @info "MWE copied to clipboard!"
-    else
+    elseif copy_to_clipboard
         @info "Could not copy to clipboard — printing below."
     end
     # Skip the console dump when interactive and clipboard succeeded: the user already
