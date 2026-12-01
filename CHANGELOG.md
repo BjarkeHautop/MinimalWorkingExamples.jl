@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New features
 
-- Added a `continue_on_error` argument. By default, execution still stops at the first expression that throws; with `continue_on_error = true`, the error is shown as `#> ERROR: ...` and the remaining expressions still run, which is useful for showing a failing and a working variant in one MWE.
+- Added a `continue_on_error` argument. By default, execution still stops at the first expression that throws; with `continue_on_error = true`, the error is shown as `#> ERROR: ...` and the remaining expressions still run, which is useful for showing a failing and a working variant in one MWE. The stacktrace of every error is included, each headed by its error.
 - Added a `copy_to_clipboard` argument. With `copy_to_clipboard = false`, the generated Markdown is printed instead of copied to the clipboard. Like the other defaults, it can be set persistently with `set_defaults!`, which also applies to `mwe_invert()`.
 
 ### Bug fixes

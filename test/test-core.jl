@@ -562,7 +562,7 @@ end
     @test contains(result.md, "#> 4")
 end
 
-@testitem "continue_on_error=true keeps the first error's stacktrace" tags=[:unit, :fast] begin
+@testitem "continue_on_error=true keeps every error's stacktrace" tags=[:unit, :fast] begin
     result = MinimalWorkingExamples._run_mwe(
         "f_first() = error(\"first\")\ng_second() = error(\"second\")\nf_first()\ng_second()";
         temp = false,
@@ -572,9 +572,38 @@ end
         packagespecs = [],
         continue_on_error = true,
     )
+    st = result.md[findfirst("<summary>Stacktraces</summary>", result.md)[1]:end]
+    first_at = findfirst("ERROR: first\nStacktrace:", st)[1]
+    second_at = findfirst("ERROR: second\nStacktrace:", st)[1]
+    @test first_at < findfirst("f_first", st)[1] < second_at < findfirst("g_second", st)[1]
+end
+
+@testitem "a single error's stacktrace has no error header" tags=[:unit, :fast] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "f_first() = error(\"first\")\nf_first()";
+        temp = false,
+        newprocess = false,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
     st = result.md[findfirst("<summary>Stacktrace</summary>", result.md)[1]:end]
-    @test contains(st, "f_first")
-    @test !contains(st, "g_second")
+    @test contains(st, "```julia\nStacktrace:")
+    @test !contains(st, "ERROR:")
+end
+
+@testitem "_parse_stacktraces / _format_stacktraces" tags=[:unit, :fast] begin
+    using MinimalWorkingExamples:
+        _STACKTRACE_MARKER, _parse_stacktraces, _format_stacktraces
+
+    str = "$(_STACKTRACE_MARKER)boom\nStacktrace:\n [1] f()\n\n$(_STACKTRACE_MARKER)bang\n\n"
+    errors = _parse_stacktraces(str)
+    @test errors == ["boom" => "Stacktrace:\n [1] f()", "bang" => ""]
+    # An error without frames is left out but still makes the others headed.
+    @test _format_stacktraces(errors) == "ERROR: boom\nStacktrace:\n [1] f()"
+    @test _format_stacktraces(errors[1:1]) == "Stacktrace:\n [1] f()"
+    @test _format_stacktraces(Pair{String,String}[]) == ""
+    @test isempty(_parse_stacktraces(""))
 end
 
 @testitem "continue_on_error=true still stops at a parse error" tags=[:unit, :fast] begin
@@ -1056,9 +1085,27 @@ end
     @test contains(result.md, "#> 2")
     @test contains(result.md, "#> ERROR: second")
     @test contains(result.md, "#> 4")
+    st = result.md[findfirst("<summary>Stacktraces</summary>", result.md)[1]:end]
+    first_at = findfirst("ERROR: first\nStacktrace:", st)[1]
+    second_at = findfirst("ERROR: second\nStacktrace:", st)[1]
+    @test first_at < findfirst("f_first", st)[1] < second_at < findfirst("g_second", st)[1]
+end
+
+@testitem "newprocess=true: a single error's stacktrace has no error header" tags=[
+    :integration,
+    :slow,
+] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "f_first() = error(\"first\")\nf_first()";
+        temp = false,
+        newprocess = true,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
     st = result.md[findfirst("<summary>Stacktrace</summary>", result.md)[1]:end]
-    @test contains(st, "f_first")
-    @test !contains(st, "g_second")
+    @test contains(st, "```julia\nStacktrace:")
+    @test !contains(st, "ERROR:")
 end
 
 @testitem "newprocess=true: basic output" tags=[:integration, :slow] begin

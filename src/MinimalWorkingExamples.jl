@@ -227,7 +227,8 @@ preserved as written.
 - `continue_on_error=false`: by default, execution stops at the first expression that throws.
   If `true`, the error is shown as `#> ERROR: ...` and the remaining expressions still run,
   which is useful for contrasting failing and working variants in one MWE. The collapsible
-  stacktrace (`:gh` only) is that of the first error. A syntax error always stops execution.
+  stacktrace section (`:gh` only) then holds every error's stacktrace, each headed by its
+  error. A syntax error always stops execution.
 - `copy_to_clipboard=true`: copy the generated Markdown to the clipboard. If `false` (or if
   copying fails), the Markdown is printed instead. Either way, it is also returned as an
   [`MWEResult`](@ref).
@@ -880,18 +881,24 @@ function _build_driver_script(
         if !isnothing(_mwe_err)
             _mwe_err_str = Base.invokelatest(sprint, showerror, _mwe_err)
             _mwe_prefix_output("ERROR: " * _mwe_err_str)
-            # Only the first error's stacktrace is kept.
-            if $(isnothing(stacktrace_path) ? "false" : "!isfile($(repr(stacktrace_path)))")
+            if $(isnothing(stacktrace_path) ? "false" : "true")
                 _mwe_frames = Base.stacktrace(_mwe_bt)
                 _mwe_cutoff = findfirst(
                     f -> f.func === :eval && endswith(String(f.file), "boot.jl"),
                     _mwe_frames,
                 )
                 _mwe_frames = isnothing(_mwe_cutoff) ? _mwe_frames : _mwe_frames[1:_mwe_cutoff-1]
-                if !isempty(_mwe_frames)
-                    open($(repr(stacktrace_path)), "w") do _mwe_st_io
+                # Each error is appended under a marker line naming it (even without
+                # frames, so the host knows how many errors there were).
+                open($(repr(stacktrace_path)), "a") do _mwe_st_io
+                    println(
+                        _mwe_st_io,
+                        $(repr(_STACKTRACE_MARKER)),
+                        first(split(_mwe_err_str, '\\n')),
+                    )
+                    isempty(_mwe_frames) ||
                         Base.invokelatest(Base.show_backtrace, _mwe_st_io, _mwe_frames)
-                    end
+                    println(_mwe_st_io)
                 end
             end
             $(continue_on_error ? "continue" : "break")
@@ -1024,12 +1031,11 @@ function _run_in_new_process(
             env_str = rstrip(read(versioninfo_path, String), '\n')
         end
 
-        stacktrace_str = ""
-        if isfile(stacktrace_path)
-            stacktrace_str = lstrip(rstrip(read(stacktrace_path, String), '\n'), '\n')
-        end
+        errors =
+            isfile(stacktrace_path) ? _parse_stacktraces(read(stacktrace_path, String)) :
+            Pair{String,String}[]
 
-        return repl_output, manifest_str, env_str, stacktrace_str
+        return repl_output, manifest_str, env_str, errors
     end
 end
 
@@ -1091,6 +1097,38 @@ function _user_frames(bt::Vector)
     frames = Base.stacktrace(bt)
     cutoff = findfirst(f -> f.func === :eval && endswith(String(f.file), "boot.jl"), frames)
     return isnothing(cutoff) ? frames : frames[1:(cutoff-1)]
+end
+
+# ── Stacktraces ────────────────────────────────────────────────────────────────
+
+# Both backends record each error thrown as `first line of message => stacktrace`
+# (empty when there are no user frames). The driver script writes them to a file,
+# each under a line starting with this marker.
+const _STACKTRACE_MARKER = "__MWE_STACKTRACE__:"
+
+function _parse_stacktraces(str::AbstractString)
+    msgs = String[]
+    trace_lines = Vector{String}[]
+    for line in eachsplit(str, '\n')
+        if startswith(line, _STACKTRACE_MARKER)
+            push!(msgs, String(chopprefix(line, _STACKTRACE_MARKER)))
+            push!(trace_lines, String[])
+        elseif !isempty(trace_lines)
+            push!(trace_lines[end], String(line))
+        end
+    end
+    return Pair{String,String}[
+        msg => String(strip(join(lines, '\n'), '\n')) for
+        (msg, lines) in zip(msgs, trace_lines)
+    ]
+end
+
+# A lone stacktrace is shown as is; with several errors, each stacktrace is headed by
+# its error, as in the REPL, so the reader can tell which belongs to which.
+function _format_stacktraces(errors::Vector{Pair{String,String}})
+    traces = filter(!isempty ∘ last, errors)
+    length(errors) == 1 && return join(last.(traces))
+    return join(("ERROR: $msg\n$trace" for (msg, trace) in traces), "\n\n")
 end
 
 # Check if a source line contains only whitespace or a comment.
@@ -1235,7 +1273,7 @@ function _execute_code_in_current_process(
     continue_on_error::Bool = false,
 )
     buf = IOBuffer()
-    stacktrace_str = ""
+    errors = Pair{String,String}[]
     src_lines = split(String(code_str)::String, '\n')
     items = _parse_items(code_str)
     # Precompute each expression's trimmed end line (independent of evaluation),
@@ -1302,17 +1340,13 @@ function _execute_code_in_current_process(
             end
             err = result.error
             if !isnothing(err)
-                _prefix_lines(
-                    buf,
-                    "ERROR: " * Base.invokelatest(sprint, showerror, err.exception),
-                    "#> ",
-                )
-                # Only the first error's stacktrace is kept.
+                err_str = Base.invokelatest(sprint, showerror, err.exception)
+                _prefix_lines(buf, "ERROR: " * err_str, "#> ")
                 frames = _user_frames(err.backtrace)
-                if isempty(stacktrace_str) && !isempty(frames)
-                    stacktrace_str =
-                        lstrip(Base.invokelatest(sprint, Base.show_backtrace, frames), '\n')
-                end
+                trace =
+                    isempty(frames) ? "" :
+                    strip(Base.invokelatest(sprint, Base.show_backtrace, frames), '\n')
+                push!(errors, String(first(eachsplit(err_str, '\n'))) => String(trace))
                 continue_on_error ? continue : break
             end
             if !_suppresses_display(node) &&
@@ -1337,7 +1371,7 @@ function _execute_code_in_current_process(
             end
         end
     end
-    return rstrip(String(take!(buf)), '\n'), stacktrace_str
+    return rstrip(String(take!(buf)), '\n'), errors
 end
 
 function _run_in_current_process(
@@ -1357,9 +1391,9 @@ function _run_in_current_process(
             original_project = Base.active_project()
             try
                 Pkg.activate(tmpdir)
-                temp_output, temp_stacktrace_str =
+                temp_output, temp_errors =
                     _execute_code_in_current_process(code_str; plot_dir, continue_on_error)
-                return temp_output, "", env_str(), temp_stacktrace_str
+                return temp_output, "", env_str(), temp_errors
             finally
                 if isnothing(original_project)
                     Pkg.activate()
@@ -1369,9 +1403,9 @@ function _run_in_current_process(
             end
         end
     else
-        output, stacktrace_str =
+        output, errors =
             _execute_code_in_current_process(code_str; plot_dir, continue_on_error)
-        return output, "", env_str(), stacktrace_str
+        return output, "", env_str(), errors
     end
 end
 
@@ -1409,7 +1443,7 @@ function _run_mwe(
     _preview_target = _resolve_preview_target(preview)
     _plot_dir = String(plot_dir)
 
-    repl_output, manifest_str, env_str, stacktrace_str = if newprocess
+    repl_output, manifest_str, env_str, errors = if newprocess
         _run_in_new_process(
             code_str;
             temp,
@@ -1451,8 +1485,10 @@ function _run_mwe(
         note = "Created on $(today()) with [MinimalWorkingExamples v$(pkgversion(MinimalWorkingExamples))](https://github.com/BjarkeHautop/MinimalWorkingExamples.jl) using Julia $VERSION$extra"
         md *= venue === :discord ? "\n\n-# $note" : "\n\n<sup>$note</sup>"
     end
+    stacktrace_str = _format_stacktraces(errors)
     if !isempty(stacktrace_str) && venue === :gh
-        md *= "\n\n<details>\n<summary>Stacktrace</summary>\n\n```julia\n$stacktrace_str\n```\n\n</details>"
+        summary = count(!isempty ∘ last, errors) > 1 ? "Stacktraces" : "Stacktrace"
+        md *= "\n\n<details>\n<summary>$summary</summary>\n\n```julia\n$stacktrace_str\n```\n\n</details>"
     end
     if _versioninfo && !isempty(env_str)
         md *= "\n\n<details>\n<summary>Environment</summary>\n\n```text\n$env_str\n```\n\n</details>"
