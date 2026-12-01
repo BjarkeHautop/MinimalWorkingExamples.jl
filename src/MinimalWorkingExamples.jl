@@ -20,6 +20,7 @@ const _DEFAULTS = (
     julia_args = "",
     plot_dir = "MWEPlots",
     preview = nothing,
+    continue_on_error = false,
 )
 
 function _default(key::Symbol)
@@ -58,7 +59,7 @@ Persistently override the default keyword arguments of [`mwe`](@ref) and
 [`@mwe`](@ref) using [Preferences.jl](https://github.com/JuliaPackaging/Preferences.jl).
 
 Any of `venue`, `temp`, `newprocess`, `manifest`, `advertise`, `verbose`,
-`versioninfo`, `julia_args`, `plot_dir`, and `preview` may be set.
+`versioninfo`, `julia_args`, `plot_dir`, `preview`, and `continue_on_error` may be set.
 Passing `nothing` for a key clears it, reverting to the built-in default.
 
 # Examples
@@ -180,7 +181,7 @@ end
     mwe([code]; venue=:gh, temp=true, newprocess=true, manifest=false,
         advertise=nothing, versioninfo=nothing, preview=nothing,
         packagespecs=PackageSpec[], manifest_path=nothing, verbose=false,
-        julia_args="", plot_dir="MWEPlots")
+        julia_args="", plot_dir="MWEPlots", continue_on_error=false)
 
 Generate a Minimal Working Example (MWE) formatted as Markdown, then copy it to the clipboard.
 
@@ -220,6 +221,10 @@ preserved as written.
 - `plot_dir="MWEPlots"`: directory in which plots produced by the code are saved as PNGs.
   A visible `**Insert plot here: ...**` placeholder marks each plot's position in the Markdown.
   End a line with `;` to suppress capture for that expression.
+- `continue_on_error=false`: by default, execution stops at the first expression that throws.
+  If `true`, the error is shown as `#> ERROR: ...` and the remaining expressions still run,
+  which is useful for contrasting failing and working variants in one MWE. The collapsible
+  stacktrace (`:gh` only) is that of the first error. A syntax error always stops execution.
 
 !!! tip
     The defaults above (except `packagespecs` and `manifest_path`) can be changed
@@ -270,6 +275,7 @@ function mwe(
     julia_args::AbstractString = _default(:julia_args),
     plot_dir::AbstractString = _default(:plot_dir),
     preview::Union{Bool,Symbol,Nothing} = _default(:preview),
+    continue_on_error::Bool = _default(:continue_on_error),
 )
     _run_mwe(
         code;
@@ -285,6 +291,7 @@ function mwe(
         julia_args,
         plot_dir,
         preview,
+        continue_on_error,
     )
 end
 
@@ -351,6 +358,7 @@ function mwe_rescue(
     julia_args::AbstractString = _default(:julia_args),
     plot_dir::AbstractString = _default(:plot_dir),
     preview::Union{Bool,Symbol,Nothing} = _default(:preview),
+    continue_on_error::Bool = _default(:continue_on_error),
 )
     _run_mwe(
         _rescue_transcript(transcript);
@@ -366,6 +374,7 @@ function mwe_rescue(
         julia_args,
         plot_dir,
         preview,
+        continue_on_error,
     )
 end
 
@@ -642,6 +651,7 @@ function _build_driver_script(
     stacktrace_path::Union{AbstractString,Nothing} = nothing,
     versioninfo_path::Union{AbstractString,Nothing} = nothing,
     plot_dir::Union{AbstractString,Nothing} = nothing,
+    continue_on_error::Bool = false,
 )
     versioninfo_stmt = isnothing(versioninfo_path) ? "" : """
     using InteractiveUtils
@@ -838,7 +848,8 @@ function _build_driver_script(
         if !isnothing(_mwe_err)
             _mwe_err_str = sprint(showerror, _mwe_err)
             _mwe_prefix_output("ERROR: " * _mwe_err_str)
-            if $(isnothing(stacktrace_path) ? "false" : "true")
+            # Only the first error's stacktrace is kept.
+            if $(isnothing(stacktrace_path) ? "false" : "!isfile($(repr(stacktrace_path)))")
                 _mwe_frames = Base.stacktrace(_mwe_bt)
                 _mwe_cutoff = findfirst(
                     f -> f.func === :eval && endswith(String(f.file), "boot.jl"),
@@ -851,7 +862,7 @@ function _build_driver_script(
                     end
                 end
             end
-            break
+            $(continue_on_error ? "continue" : "break")
         end
         if !_mwe_suppresses_display(_mwe_node) &&
            !_mwe_ends_with_semicolon(_mwe_chunk) &&
@@ -925,6 +936,7 @@ function _run_in_new_process(
     versioninfo::Bool = false,
     julia_args::AbstractString = "",
     plot_dir::Union{AbstractString,Nothing} = nothing,
+    continue_on_error::Bool = false,
 )
     mktempdir() do tmpdir
         temp && _setup_temp_env!(tmpdir, code_str, packagespecs, manifest_path; verbose)
@@ -934,7 +946,13 @@ function _run_in_new_process(
         script_path = joinpath(tmpdir, "mwe_driver.jl")
         write(
             script_path,
-            _build_driver_script(code_str; stacktrace_path, versioninfo_path, plot_dir),
+            _build_driver_script(
+                code_str;
+                stacktrace_path,
+                versioninfo_path,
+                plot_dir,
+                continue_on_error,
+            ),
         )
 
         julia_exe = joinpath(Sys.BINDIR, Base.julia_exename())
@@ -1149,6 +1167,7 @@ end
 function _execute_code_in_current_process(
     code_str::AbstractString;
     plot_dir::Union{AbstractString,Nothing} = nothing,
+    continue_on_error::Bool = false,
 )
     buf = IOBuffer()
     stacktrace_str = ""
@@ -1219,11 +1238,12 @@ function _execute_code_in_current_process(
             err = result.error
             if !isnothing(err)
                 _prefix_lines(buf, "ERROR: " * sprint(showerror, err.exception), "#> ")
+                # Only the first error's stacktrace is kept.
                 frames = _user_frames(err.backtrace)
-                if !isempty(frames)
+                if isempty(stacktrace_str) && !isempty(frames)
                     stacktrace_str = lstrip(sprint(Base.show_backtrace, frames), '\n')
                 end
-                break
+                continue_on_error ? continue : break
             end
             if !_suppresses_display(node) &&
                !_ends_with_semicolon(ex_str) &&
@@ -1257,6 +1277,7 @@ function _run_in_current_process(
     verbose::Bool = false,
     versioninfo::Bool = false,
     plot_dir::Union{AbstractString,Nothing} = nothing,
+    continue_on_error::Bool = false,
 )
     env_str() = versioninfo ? rstrip(sprint(interactive_versioninfo), '\n') : ""
     if temp
@@ -1266,7 +1287,7 @@ function _run_in_current_process(
             try
                 Pkg.activate(tmpdir)
                 temp_output, temp_stacktrace_str =
-                    _execute_code_in_current_process(code_str; plot_dir)
+                    _execute_code_in_current_process(code_str; plot_dir, continue_on_error)
                 return temp_output, "", env_str(), temp_stacktrace_str
             finally
                 if isnothing(original_project)
@@ -1277,7 +1298,8 @@ function _run_in_current_process(
             end
         end
     else
-        output, stacktrace_str = _execute_code_in_current_process(code_str; plot_dir)
+        output, stacktrace_str =
+            _execute_code_in_current_process(code_str; plot_dir, continue_on_error)
         return output, "", env_str(), stacktrace_str
     end
 end
@@ -1298,6 +1320,7 @@ function _run_mwe(
     julia_args::AbstractString = _default(:julia_args),
     plot_dir::AbstractString = _default(:plot_dir),
     preview::Union{Bool,Symbol,Nothing} = _default(:preview),
+    continue_on_error::Bool = _default(:continue_on_error),
 )
     venue in (:gh, :discord, :slack) ||
         error("venue must be :gh, :discord or :slack, got $(repr(venue))")
@@ -1325,6 +1348,7 @@ function _run_mwe(
             versioninfo = _versioninfo,
             julia_args,
             plot_dir = _plot_dir,
+            continue_on_error,
         )
     else
         _run_in_current_process(
@@ -1335,6 +1359,7 @@ function _run_mwe(
             verbose,
             versioninfo = _versioninfo,
             plot_dir = _plot_dir,
+            continue_on_error,
         )
     end
 

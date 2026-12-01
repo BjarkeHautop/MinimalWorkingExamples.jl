@@ -546,6 +546,52 @@ end
     @test !contains(result.md, "#> 2")
 end
 
+@testitem "continue_on_error=true runs expressions after an error" tags=[:unit, :fast] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "error(\"first\")\n1 + 1\nerror(\"second\")\n2 + 2";
+        temp = false,
+        newprocess = false,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+        continue_on_error = true,
+    )
+    @test contains(result.md, "#> ERROR: first")
+    @test contains(result.md, "#> 2")
+    @test contains(result.md, "#> ERROR: second")
+    @test contains(result.md, "#> 4")
+end
+
+@testitem "continue_on_error=true keeps the first error's stacktrace" tags=[:unit, :fast] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "f_first() = error(\"first\")\ng_second() = error(\"second\")\nf_first()\ng_second()";
+        temp = false,
+        newprocess = false,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+        continue_on_error = true,
+    )
+    st = result.md[findfirst("<summary>Stacktrace</summary>", result.md)[1]:end]
+    @test contains(st, "f_first")
+    @test !contains(st, "g_second")
+end
+
+@testitem "continue_on_error=true still stops at a parse error" tags=[:unit, :fast] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "1 + 1\n1 +* 2\n3 + 3";
+        temp = false,
+        newprocess = false,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+        continue_on_error = true,
+    )
+    @test contains(result.md, "#> 2")
+    @test contains(result.md, "#> ERROR:")
+    @test !contains(result.md, "#> 6")
+end
+
 # ── mwe() function form ───────────────────────────────────────────────────────
 
 @testitem "manifest_path and packagespecs are mutually exclusive" tags=[:unit, :fast] begin
@@ -899,6 +945,38 @@ end
     )
     @test contains(result.md, "#> ERROR:")
     @test contains(result.md, "subprocess error")
+end
+
+@testitem "newprocess=true: error stops execution by default" tags=[:integration, :slow] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "error(\"oops\")\n1 + 1";
+        temp = false,
+        newprocess = true,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
+    @test contains(result.md, "#> ERROR: oops")
+    @test !contains(result.md, "#> 2")
+end
+
+@testitem "newprocess=true: continue_on_error=true" tags=[:integration, :slow] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "f_first() = error(\"first\")\ng_second() = error(\"second\")\nf_first()\n1 + 1\ng_second()\n2 + 2";
+        temp = false,
+        newprocess = true,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+        continue_on_error = true,
+    )
+    @test contains(result.md, "#> ERROR: first")
+    @test contains(result.md, "#> 2")
+    @test contains(result.md, "#> ERROR: second")
+    @test contains(result.md, "#> 4")
+    st = result.md[findfirst("<summary>Stacktrace</summary>", result.md)[1]:end]
+    @test contains(st, "f_first")
+    @test !contains(st, "g_second")
 end
 
 @testitem "newprocess=true: basic output" tags=[:integration, :slow] begin

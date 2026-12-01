@@ -37,6 +37,14 @@ You want the reader to get the *same* result you did.
 ## Make the problem obvious
 
 - If the result merely *looks* wrong, say what you expected in the surrounding text.
+- Show a working variant next to the failing one, so the reader can see what makes the difference. By default, execution stops at the first error; pass `continue_on_error=true` to [`mwe`](@ref) to show the error and keep going:
+
+  ```julia
+  mwe("""
+  sqrt(-1.0)
+  sqrt(complex(-1.0))
+  """; continue_on_error=true)
+  ```
 
 ## Further reading
 
