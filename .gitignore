@@ -8,6 +8,7 @@ Manifest.toml
 benchmark/*.json
 coverage
 docs/build/
+docs/src/85-changelog.md
 env
 node_modules
 MWEPlots/

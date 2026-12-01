@@ -6,6 +6,33 @@ using Plots
 using RDatasets
 using StatsPlots
 
+# Copy the root CHANGELOG.md into the docs, linking each release header to its
+# GitHub release tag (e.g. `## [1.2.0] - 2026-12-01` -> a link to the v1.2.0 release).
+const _repo_url = "https://github.com/BjarkeHautop/MinimalWorkingExamples.jl"
+
+function _add_release_links(line::AbstractString)
+    m = match(r"^## \[([0-9]+\.[0-9]+\.[0-9]+)\] (.*)$", line)
+    m === nothing && return line
+    tag, rest = m.captures
+    return "## [$tag]($_repo_url/releases/tag/v$tag) $rest"
+end
+
+let changelog_path = joinpath(@__DIR__, "src", "85-changelog.md")
+    open(changelog_path, "w") do io
+        println(
+            io,
+            """
+            ```@meta
+            EditURL = "$_repo_url/blob/main/CHANGELOG.md"
+            ```
+            """,
+        )
+        for line in eachline(joinpath(dirname(@__DIR__), "CHANGELOG.md"))
+            println(io, _add_release_links(line))
+        end
+    end
+end
+
 DocMeta.setdocmeta!(
     MinimalWorkingExamples,
     :DocTestSetup,
@@ -121,6 +148,7 @@ end
 const titles = Dict(
     "10-writing-mwes.md" => "Writing MWEs",
     "20-advanced-settings.md" => "Advanced Settings",
+    "85-changelog.md" => "Changelog",
     "91-developer.md" => "Developer docs",
 )
 
