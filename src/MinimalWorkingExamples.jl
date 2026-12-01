@@ -736,9 +736,23 @@ function _build_driver_script(
     end
     const _MWE_SUPPRESSED_HEADS =
         (:(=), :function, :struct, :abstract, :primitive, :module, :macro)
+    const _MWE_DEFINITION_MACROS = $(repr(_DEFINITION_MACROS))
+    _mwe_macro_name(name::Symbol) = name
+    _mwe_macro_name(name::GlobalRef) = name.name
+    _mwe_macro_name(name::QuoteNode) = _mwe_macro_name(name.value)
+    _mwe_macro_name(name::Expr) =
+        name.head === :. ? _mwe_macro_name(name.args[end]) : nothing
+    _mwe_macro_name(_) = nothing
     function _mwe_suppresses_display(ex)
-        while ex isa Expr && ex.head in (:local, :global, :const, :toplevel) && !isempty(ex.args)
-            ex = ex.args[end]
+        while ex isa Expr && !isempty(ex.args)
+            if ex.head in (:local, :global, :const, :toplevel)
+                ex = ex.args[end]
+            elseif ex.head === :macrocall &&
+                   _mwe_macro_name(ex.args[1]) in _MWE_DEFINITION_MACROS
+                ex = ex.args[end]
+            else
+                break
+            end
         end
         return ex isa Expr && ex.head in _MWE_SUPPRESSED_HEADS
     end
@@ -846,7 +860,7 @@ function _build_driver_script(
         _mwe_prefix_output(_mwe_captured_err)
     $plot_capture
         if !isnothing(_mwe_err)
-            _mwe_err_str = sprint(showerror, _mwe_err)
+            _mwe_err_str = Base.invokelatest(sprint, showerror, _mwe_err)
             _mwe_prefix_output("ERROR: " * _mwe_err_str)
             # Only the first error's stacktrace is kept.
             if $(isnothing(stacktrace_path) ? "false" : "!isfile($(repr(stacktrace_path)))")
@@ -858,7 +872,7 @@ function _build_driver_script(
                 _mwe_frames = isnothing(_mwe_cutoff) ? _mwe_frames : _mwe_frames[1:_mwe_cutoff-1]
                 if !isempty(_mwe_frames)
                     open($(repr(stacktrace_path)), "w") do _mwe_st_io
-                        Base.show_backtrace(_mwe_st_io, _mwe_frames)
+                        Base.invokelatest(Base.show_backtrace, _mwe_st_io, _mwe_frames)
                     end
                 end
             end
@@ -869,7 +883,12 @@ function _build_driver_script(
            _mwe_val !== nothing &&
            isempty(_mwe_captured_out)
             _mwe_buf = IOBuffer()
-            show(IOContext(_mwe_buf, :limit => true, :color => false), MIME"text/plain"(), _mwe_val)
+            Base.invokelatest(
+                show,
+                IOContext(_mwe_buf, :limit => true, :color => false),
+                MIME"text/plain"(),
+                _mwe_val,
+            )
             _mwe_prefix_output(String(take!(_mwe_buf)))
         end
     end
@@ -1132,10 +1151,12 @@ function _parse_items(code::AbstractString)
 end
 
 function _format_error(ce::CapturedError; stacktrace::Bool = false)
-    stacktrace || return sprint(showerror, ce.exception)
+    msg = Base.invokelatest(sprint, showerror, ce.exception)
+    stacktrace || return msg
     frames = _user_frames(ce.backtrace)
-    st = isempty(frames) ? "" : "\n" * sprint(Base.show_backtrace, frames)
-    return sprint(showerror, ce.exception) * st
+    st =
+        isempty(frames) ? "" : "\n" * Base.invokelatest(sprint, Base.show_backtrace, frames)
+    return msg * st
 end
 
 # Expression heads whose value is a byproduct of binding a name (assignment) or
@@ -1144,12 +1165,38 @@ end
 const _MWE_SUPPRESSED_HEADS =
     (:(=), :function, :struct, :abstract, :primitive, :module, :macro)
 
+# Macros that only annotate the definition they wrap, so that definition is not echoed
+# either (e.g. `@noinline f(x) = x`, or a docstring, which parses as a `Core.@doc` call).
+# Other macros are left alone, since they may return a value worth showing (e.g.
+# `@macroexpand f(x) = x`).
+const _DEFINITION_MACROS = (
+    Symbol("@doc"),
+    Symbol("@inline"),
+    Symbol("@noinline"),
+    Symbol("@kwdef"),
+    Symbol("@generated"),
+    Symbol("@nospecialize"),
+    Symbol("@propagate_inbounds"),
+    Symbol("@assume_effects"),
+)
+
+# The name of a macro as written, e.g. `@inline`, `Base.@kwdef` or `Core.@doc`.
+_macro_name(name::Symbol) = name
+_macro_name(name::GlobalRef) = name.name
+_macro_name(name::QuoteNode) = _macro_name(name.value)
+_macro_name(name::Expr) = name.head === :. ? _macro_name(name.args[end]) : nothing
+_macro_name(_) = nothing
+
 function _suppresses_display(ex)
     # `a; b` (and `a;`) parse as `Expr(:toplevel, ...)`; judge by the last statement.
-    while ex isa Expr &&
-          ex.head in (:local, :global, :const, :toplevel) &&
-          !isempty(ex.args)
-        ex = ex.args[end]
+    while ex isa Expr && !isempty(ex.args)
+        if ex.head in (:local, :global, :const, :toplevel)
+            ex = ex.args[end]
+        elseif ex.head === :macrocall && _macro_name(ex.args[1]) in _DEFINITION_MACROS
+            ex = ex.args[end]
+        else
+            break
+        end
     end
     return ex isa Expr && ex.head in _MWE_SUPPRESSED_HEADS
 end
@@ -1237,11 +1284,16 @@ function _execute_code_in_current_process(
             end
             err = result.error
             if !isnothing(err)
-                _prefix_lines(buf, "ERROR: " * sprint(showerror, err.exception), "#> ")
+                _prefix_lines(
+                    buf,
+                    "ERROR: " * Base.invokelatest(sprint, showerror, err.exception),
+                    "#> ",
+                )
                 # Only the first error's stacktrace is kept.
                 frames = _user_frames(err.backtrace)
                 if isempty(stacktrace_str) && !isempty(frames)
-                    stacktrace_str = lstrip(sprint(Base.show_backtrace, frames), '\n')
+                    stacktrace_str =
+                        lstrip(Base.invokelatest(sprint, Base.show_backtrace, frames), '\n')
                 end
                 continue_on_error ? continue : break
             end
@@ -1250,7 +1302,8 @@ function _execute_code_in_current_process(
                value_to_show !== nothing &&
                isempty(result.stdout)
                 val_buf = IOBuffer()
-                show(
+                Base.invokelatest(
+                    show,
                     IOContext(val_buf, :limit => true, :color => false),
                     MIME"text/plain"(),
                     value_to_show,

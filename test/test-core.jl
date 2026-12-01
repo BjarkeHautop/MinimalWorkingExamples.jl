@@ -592,6 +592,47 @@ end
     @test !contains(result.md, "#> 6")
 end
 
+# ── methods defined by the code ───────────────────────────────────────────────
+
+@testitem "show method defined by the code is used" tags=[:unit, :fast] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "struct MWEShowT end\nBase.show(io::IO, ::MIME\"text/plain\", ::MWEShowT) = print(io, \"custom show\")\nMWEShowT()";
+        temp = false,
+        newprocess = false,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
+    @test contains(result.md, "#> custom show")
+end
+
+@testitem "showerror method defined by the code is used" tags=[:unit, :fast] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "struct MWEErrT <: Exception end\nBase.showerror(io::IO, ::MWEErrT) = print(io, \"custom showerror\")\nthrow(MWEErrT())";
+        temp = false,
+        newprocess = false,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
+    @test contains(result.md, "#> ERROR: custom showerror")
+end
+
+@testitem "definitions wrapped in annotation macros produce no #>" tags=[:unit, :fast] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "@noinline mwe_noinline_f(x) = x\n\"docs\"\nmwe_doc_f(x) = x\nBase.@kwdef struct MWEKwT\na::Int = 1\nend\n1 + 1";
+        temp = false,
+        newprocess = false,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
+    @test !contains(result.md, "#> mwe_noinline_f")
+    @test !contains(result.md, "#> mwe_doc_f")
+    @test !contains(result.md, "#> MWEKwT")
+    @test contains(result.md, "#> 2")
+end
+
 # ── mwe() function form ───────────────────────────────────────────────────────
 
 @testitem "manifest_path and packagespecs are mutually exclusive" tags=[:unit, :fast] begin
@@ -915,6 +956,26 @@ end
     end
 end
 
+@testitem "_suppresses_display: unwraps definition macros" tags=[:unit, :fast] begin
+    using MinimalWorkingExamples: _suppresses_display
+
+    @test _suppresses_display(:(@noinline f(x) = x))
+    @test _suppresses_display(:(@inline function f(x)
+        x
+    end))
+    @test _suppresses_display(:(Base.@kwdef struct S
+        a::Int = 1
+    end))
+    @test _suppresses_display(Meta.parse("\"docs\"\nf(x) = x"))
+end
+
+@testitem "_suppresses_display: other macros are not unwrapped" tags=[:unit, :fast] begin
+    using MinimalWorkingExamples: _suppresses_display
+
+    @test !_suppresses_display(:(@macroexpand f(x) = x))
+    @test !_suppresses_display(:(@time 1 + 1))
+end
+
 # ── sandbox isolation ─────────────────────────────────────────────────────────
 
 @testitem "sandbox: subprocess LOAD_PATH excludes global environment" tags=[
@@ -1026,6 +1087,36 @@ end
     )
     @test !contains(result.md, "#> MWETestFoo")
     @test !contains(result.md, "#> mwe_test_f")
+    @test contains(result.md, "#> 2")
+end
+
+@testitem "newprocess=true: methods defined by the code are used" tags=[:integration, :slow] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "struct MWEShowT end\nBase.show(io::IO, ::MIME\"text/plain\", ::MWEShowT) = print(io, \"custom show\")\nMWEShowT()\nstruct MWEErrT <: Exception end\nBase.showerror(io::IO, ::MWEErrT) = print(io, \"custom showerror\")\nthrow(MWEErrT())";
+        temp = false,
+        newprocess = true,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
+    @test contains(result.md, "#> custom show")
+    @test contains(result.md, "#> ERROR: custom showerror")
+end
+
+@testitem "newprocess=true: definitions wrapped in annotation macros produce no #>" tags=[
+    :integration,
+    :slow,
+] begin
+    result = MinimalWorkingExamples._run_mwe(
+        "@noinline mwe_noinline_f(x) = x\n\"docs\"\nmwe_doc_f(x) = x\n1 + 1";
+        temp = false,
+        newprocess = true,
+        manifest = false,
+        advertise = false,
+        packagespecs = [],
+    )
+    @test !contains(result.md, "#> mwe_noinline_f")
+    @test !contains(result.md, "#> mwe_doc_f")
     @test contains(result.md, "#> 2")
 end
 
